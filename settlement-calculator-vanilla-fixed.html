@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto Accident Settlement Calculator (Single HTML – Fixed)</title>
+<style>
+  :root{
+    --bg:#F2EC9B; --blue:#1803A5; --pink:#C71585; --red:#FF4C4C; --orange:#FFA500; --purple:#8A2BE2; --ink:#1f2937;
+  }
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Cantarell,Noto Sans,Helvetica Neue,Arial}
+  .wrap{max-width:1100px;margin:0 auto;padding:24px}
+  h1{color:var(--blue);margin:0 0 6px 0}
+  a{color:var(--blue)}
+  .grid{display:grid;grid-template-columns:1fr;gap:14px}
+  @media(min-width:900px){.grid-2{grid-template-columns:1fr 1fr}}
+  .card{background:#fff;border-radius:16px;padding:16px;box-shadow:0 10px 20px rgba(24,3,165,.08)}
+  label{display:block;font-weight:700;color:var(--blue);margin-bottom:6px}
+  input[type=number]{width:100%;padding:8px 10px;border:1px solid #cbd5e1;border-radius:8px}
+  .pill{background:var(--pink);color:#fff;padding:12px 16px;border-radius:12px;font-weight:800}
+  .title{color:var(--blue);font-weight:700;margin-bottom:8px}
+  .legend{display:flex;gap:12px;flex-wrap:wrap;margin-top:8px}
+  .legend span{display:inline-flex;align-items:center;gap:6px;color:var(--ink);font-size:14px}
+  .swatch{width:12px;height:12px;border-radius:2px;display:inline-block}
+  .chart{height:320px}
+  canvas{width:100%;height:100%;display:block}
+  .foot{font-size:12px;color:#364152;margin-top:10px}
+  .error{background:#fff3cd;border:1px solid #ffeeba;color:#856404;padding:8px 12px;border-radius:8px;margin-top:10px;display:none}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Auto Accident Settlement Calculator</h1>
+    <p class="title">Formula: <strong>Settlement = Special Damages × Multiplier + Lost Wages</strong>. Source <a href="https://stgeorgeutahattorneys.com/how-insurance-companies-calculate-car-accident-settlements/" target="_blank" rel="noreferrer">here</a>.</p>
+
+    <div id="err" class="error"></div>
+
+    <div class="grid grid-2">
+      <div class="card">
+        <label>Medical Expenses</label>
+        <input id="medical" type="number" value="0" min="0" step="1">
+      </div>
+      <div class="card">
+        <label>Property Damage</label>
+        <input id="property" type="number" value="0" min="0" step="1">
+      </div>
+      <div class="card">
+        <label>Other Specials</label>
+        <input id="other" type="number" value="0" min="0" step="1">
+      </div>
+      <div class="card">
+        <label>Lost Wages</label>
+        <input id="wages" type="number" value="0" min="0" step="1">
+      </div>
+      <div class="card" style="grid-column:1/-1">
+        <label>Multiplier (<span id="mval">2.0</span>×)</label>
+        <input id="mult" type="range" min="1" max="5" step="0.1" value="2.0" style="width:100%">
+      </div>
+    </div>
+
+    <div id="estimate" class="pill" style="margin-top:12px">Estimated Settlement: $0.00</div>
+
+    <div class="grid grid-2" style="margin-top:18px">
+      <div class="card">
+        <div class="title">Itemized & Total</div>
+        <div class="chart"><canvas id="bar"></canvas></div>
+        <div class="legend" id="barLegend"></div>
+      </div>
+      <div class="card">
+        <div class="title">Settlement Composition</div>
+        <div class="chart"><canvas id="pie"></canvas></div>
+        <div class="legend" id="pieLegend"></div>
+      </div>
+    </div>
+
+    <div class="foot">Pure HTML + CSS + JS + Canvas. No external libraries.</div>
+  </div>
+
+<script>
+(function(){
+  const COLORS = { blue:'#1803A5', pink:'#C71585', red:'#FF4C4C', orange:'#FFA500', purple:'#8A2BE2', ink:'#1f2937' };
+  const $ = (id)=>document.getElementById(id);
+  const fmt = n => '$' + (Math.max(0, n)||0).toLocaleString(undefined,{maximumFractionDigits:2});
+
+  function showError(msg){
+    const el = $('err');
+    el.textContent = msg;
+    el.style.display = 'block';
+  }
+
+  function getState(){
+    const medical = +$('medical').value||0;
+    const property = +$('property').value||0;
+    const other = +$('other').value||0;
+    const wages = +$('wages').value||0;
+    const mult = +$('mult').value||1;
+    const specials = medical + property + other;
+    const settlement = specials * mult + wages;
+    return { medical, property, other, wages, mult, specials, settlement };
+  }
+
+  // Canvas helpers
+  function resizeCanvas(canvas){
+    const rect = canvas.getBoundingClientRect();
+    // Fallback if layout hasn't set size yet
+    const cssW = Math.max(320, Math.round(rect.width));
+    const cssH = Math.max(220, Math.round(rect.height));
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    canvas.width = cssW * dpr;
+    canvas.height = cssH * dpr;
+    const ctx = canvas.getContext('2d');
+    if(!ctx){ showError('Canvas 2D context not available.'); return null; }
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+    // Store CSS size so we can use it consistently
+    canvas.__cssW = cssW; canvas.__cssH = cssH;
+    return ctx;
+  }
+
+  function drawBarChart(canvas, data){
+    const ctx = resizeCanvas(canvas);
+    if(!ctx) return;
+    const W = canvas.__cssW, H = canvas.__cssH;
+    ctx.clearRect(0,0,W,H);
+    const pad = {l:64, r:18, t:20, b:46};
+
+    const values = data.map(d=>d.value);
+    const maxV = Math.max(10, Math.max(...values)*1.2);
+    const chartW = W - pad.l - pad.r;
+    const chartH = H - pad.t - pad.b;
+    const barW = chartW / data.length * 0.6;
+    const step = chartH / 4;
+
+    // grid + y labels
+    ctx.strokeStyle = 'rgba(0,0,0,.2)';
+    ctx.fillStyle = COLORS.ink;
+    ctx.lineWidth = 1;
+    ctx.textBaseline = 'middle';
+    ctx.font = '12px system-ui';
+    for(let i=0;i<=4;i++){
+      const y = pad.t + chartH - i*step;
+      ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W-pad.r, y); ctx.stroke();
+      const val = maxV * (i/4);
+      ctx.fillText(fmt(val), 6, y);
+    }
+
+    // bars + labels
+    data.forEach((d,i)=>{
+      const x = pad.l + (i+0.5)*(chartW/data.length) - barW/2;
+      const h = chartH * (d.value / maxV);
+      const y = pad.t + chartH - h;
+      ctx.fillStyle = d.color;
+      ctx.fillRect(x, y, barW, h);
+      // value label
+      if(d.value>0){
+        ctx.fillStyle = COLORS.ink;
+        ctx.textAlign = 'center';
+        ctx.fillText(fmt(d.value), x + barW/2, y - 10);
+      }
+      // category label (wrap)
+      ctx.fillStyle = COLORS.ink;
+      ctx.textAlign = 'center';
+      wrapText(ctx, d.name, x + barW/2, H - 18, Math.max(60, barW+10));
+    });
+  }
+
+  function drawPieChart(canvas, data){
+    const ctx = resizeCanvas(canvas);
+    if(!ctx) return;
+    const W = canvas.__cssW, H = canvas.__cssH;
+    ctx.clearRect(0,0,W,H);
+    const cx = W/2, cy = H/2;
+    const r = Math.min(W,H)*0.35;
+    const total = data.reduce((a,b)=>a+b.value,0) || 1;
+
+    let start = -Math.PI/2;
+    ctx.font = '12px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    data.forEach(d=>{
+      const slice = (d.value/total) * Math.PI*2;
+      const end = start + slice;
+      // slice
+      ctx.beginPath();
+      ctx.moveTo(cx,cy);
+      ctx.fillStyle = d.color;
+      ctx.arc(cx,cy,r,start,end);
+      ctx.closePath();
+      ctx.fill();
+      // label line & text
+      const mid = (start+end)/2;
+      const lx = cx + Math.cos(mid)*(r+20);
+      const ly = cy + Math.sin(mid)*(r+20);
+      ctx.strokeStyle = d.color; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(cx + Math.cos(mid)*r, cy + Math.sin(mid)*r); ctx.lineTo(lx,ly); ctx.stroke();
+      ctx.fillStyle = COLORS.ink;
+      ctx.fillText(d.name + ': ' + fmt(d.value), lx, ly);
+      start = end;
+    });
+
+    // center total
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = 'bold 14px system-ui';
+    ctx.fillText(fmt(data.map(d=>d.value).reduce((a,b)=>a+b,0)), cx, cy);
+  }
+
+  function wrapText(ctx, text, x, y, maxWidth){
+    const words = String(text).split(' ');
+    let line = '', lines = [];
+    for(const w of words){
+      const candidate = line ? line + ' ' + w : w;
+      if(ctx.measureText(candidate).width > maxWidth && line){
+        lines.push(line); line = w;
+      } else {
+        line = candidate;
+      }
+    }
+    if(line) lines.push(line);
+    const startY = y - (lines.length-1)*7;
+    lines.forEach((ln,i)=>ctx.fillText(ln, x, startY + i*14));
+  }
+
+  function render(){
+    try{
+      const s = getState();
+      $('mval').textContent = s.mult.toFixed(1);
+      $('estimate').textContent = 'Estimated Settlement: ' + fmt(s.settlement);
+
+      const barSeries = [
+        { name:'Medical', value:s.medical, color:COLORS.blue },
+        { name:'Property Damage', value:s.property, color:COLORS.pink },
+        { name:'Other Specials', value:s.other, color:COLORS.red },
+        { name:'Lost Wages', value:s.wages, color:COLORS.orange },
+        { name:'Settlement', value:s.settlement, color:COLORS.purple }
+      ];
+      drawBarChart($('bar'), barSeries);
+
+      const pieSeries = [
+        { name:'Specials × Multiplier', value:s.specials * s.mult, color:COLORS.pink },
+        { name:'Lost Wages', value:s.wages, color:COLORS.orange }
+      ];
+      drawPieChart($('pie'), pieSeries);
+
+      $('barLegend').innerHTML = barSeries.map(s => `<span><i class="swatch" style="background:${s.color}"></i>${s.name}</span>`).join('');
+      $('pieLegend').innerHTML = pieSeries.map(s => `<span><i class="swatch" style="background:${s.color}"></i>${s.name}</span>`).join('');
+    }catch(e){
+      showError(e.message || String(e));
+      console.error(e);
+    }
+  }
+
+  function init(){
+    // bind inputs
+    ['medical','property','other','wages','mult'].forEach(id => {
+      const el = $(id);
+      if(el) el.addEventListener('input', ()=>requestAnimationFrame(render));
+    });
+    render();
+    // extra pass after layout to be safe
+    requestAnimationFrame(render);
+    window.addEventListener('resize', ()=>requestAnimationFrame(render));
+  }
+
+  if(document.readyState === 'loading'){
+    window.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>
